@@ -32,6 +32,40 @@ using converter::Attribute;
 using converter::Candidate;
 using converter::RankingConstraint;
 
+// Lattice paths precede character-form rewriting. Match only the width
+// pairs shared by the reading allowlist, never different punctuation or
+// alphabet/number spellings. The actual native candidate is what we score.
+constexpr std::u32string_view kNarrowPunctuation = U"!?.,() ";
+// Keep corresponding indices explicit (including the ideographic space).
+constexpr std::u32string_view kFullWidthPunctuation = U"！？．，（）　";
+static_assert(kNarrowPunctuation.size() == kFullWidthPunctuation.size());
+
+std::u32string FoldPunctuationWidth(std::string_view text) {
+  if (!Util::IsValidUtf8(text)) return {};
+  auto chars = Util::Utf8ToUtf32(text);
+  for (auto& ch : chars) {
+    const auto pos = kFullWidthPunctuation.find(ch);
+    if (pos != std::u32string_view::npos) ch = kNarrowPunctuation[pos];
+  }
+  return chars;
+}
+
+bool SamePunctuationWidth(std::string_view a, std::string_view b) {
+  if (a == b) return true;
+  // A difference can only be the width of one of these ASCII characters.
+  constexpr std::string_view kAscii = "!?.,() ";
+  if (a.find_first_of(kAscii) == std::string_view::npos &&
+      b.find_first_of(kAscii) == std::string_view::npos)
+    return false;
+  const auto folded_a = FoldPunctuationWidth(a);
+  return !folded_a.empty() && folded_a == FoldPunctuationWidth(b);
+}
+
+bool HasWidthPunctuation(std::string_view text) {
+  const auto folded = FoldPunctuationWidth(text);
+  return folded.find_first_of(kNarrowPunctuation) != std::u32string::npos;
+}
+
 bool Movable(const Segment& segment, const Candidate& c) {
   // Ordinary lexical candidates only. In particular, never undo a NO_TOP,
   // user choice, dictionary entry, command, partial or special conversion.
@@ -158,12 +192,14 @@ bool Exclusive(const Candidate& c) {
          !c.user_dictionary_spans.empty() ||
          c.effective_converted_segment_count() != 1;
 }
-// Check each alias. The first occurrence is the representative shown by Mozc.
+// Check each alias, including punctuation-width variants. The first
+// occurrence is the representative shown by Mozc.
 bool FreeAt(const Segment& seg, size_t j) {
   const auto& item = seg.candidate(j);
   if (!Movable(seg, item)) return false;
   for (auto* c : seg.candidates())
-    if (c->value == item.value && !Movable(seg, *c)) return false;
+    if (SamePunctuationWidth(c->value, item.value) && !Movable(seg, *c))
+      return false;
   return true;
 }
 bool ProtectedRange(const Segment& seg, bool original = true) {
@@ -198,7 +234,7 @@ bool Anchored(const Segments& source, const Segments& other,
 // nonnumeric, an alternate numeral has to be an eligible native candidate.
 std::optional<size_t> Resolve(const Segment& seg, const std::string& text) {
   const auto& head = seg.candidate(0);
-  if (text == head.value) return 0;
+  if (SamePunctuationWidth(text, head.value)) return 0;
   if (seg.segment_type() != Segment::FREE) return std::nullopt;
   const auto native = Number(head.value);
   const auto proposed = Number(text);
@@ -213,7 +249,7 @@ std::optional<size_t> Resolve(const Segment& seg, const std::string& text) {
   if (!FreeAt(seg, 0)) return std::nullopt;
   for (size_t i = 1; i < seg.candidates_size(); ++i) {
     const auto& candidate = seg.candidate(i);
-    if ((candidate.value == text ||
+    if ((SamePunctuationWidth(candidate.value, text) ||
          (!proposed.empty() && Number(candidate.value) == proposed)) &&
         FreeAt(seg, i))
       return i;
@@ -244,27 +280,41 @@ std::optional<Offer> Project(const Segments& current, const Shape& path) {
   }
   return out;
 }
-// Find a route for this exact surface with existing boundaries. Prefix
-// offsets coalesce alternatives. No Cartesian product of clause candidates.
-std::optional<Shape> Existing(const Segments& s, std::string_view text) {
+// Find a route for this surface with existing boundaries. Prefix offsets
+// coalesce alternatives. No Cartesian product of clause candidates.
+template <class Normalize>
+std::optional<Shape> ExistingWith(const Segments& s, std::string_view text,
+                                 Normalize normalize) {
+  const auto target = normalize(text);
+  const std::basic_string_view view(target.data(), target.size());
   std::map<size_t, Shape> pos{{0, {}}};
   for (const auto& seg : s.conversion_segments()) {
     std::map<size_t, Shape> next;
     for (const auto& [p, shape] : pos)
       for (auto* c : seg.candidates()) {
         if (c->key != seg.key() || c->value.empty() ||
-            c->effective_converted_segment_count() != 1 ||
-            !text.substr(p).starts_with(c->value))
+            c->effective_converted_segment_count() != 1)
           continue;
-        auto [it, added] = next.try_emplace(p + c->value.size(), shape);
+        const auto value = normalize(c->value);
+        if (value.empty() || !view.substr(p).starts_with(value)) continue;
+        auto [it, added] = next.try_emplace(p + value.size(), shape);
         if (added) it->second.push_back({std::string(seg.key()), c->value});
       }
     if (next.empty()) return std::nullopt;
     pos = std::move(next);
   }
-  auto it = pos.find(text.size());
+  auto it = pos.find(target.size());
   if (it == pos.end()) return std::nullopt;
   return std::move(it->second);
+}
+
+std::optional<Shape> Existing(const Segments& s, std::string_view text) {
+  if (!HasWidthPunctuation(text)) {
+    return ExistingWith(s, text, [](std::string_view v) { return v; });
+  }
+  // Fold only the permitted punctuation, in code-point offsets, so a
+  // full-width symbol can match its half-width form without splitting bytes.
+  return ExistingWith(s, text, FoldPunctuationWidth);
 }
 // Rotate ONLY eligible positions. The user dictionary, history and NO_TOP
 // entries (including their aliases) remain at exactly their original ranks.
@@ -300,13 +350,14 @@ bool Install(Segments& input, const Offer& item, Segments& dst) {
   return true;
 }
 // If Resolve() accepts an exact piece, the only ways it can substitute
-// another string are equality as numbers, or ASCII digit width folding.
+// another string are equality as numbers or permitted digit/punctuation width
+// folding.
 // Check all proposals because different proposals can coalesce after
 // projection.
 bool Stable(const Shape& pieces) {
   for (const auto& p : pieces)
     if (p.text.empty() || Util::ContainsScriptType(p.text, Util::NUMBER) ||
-        !Number(p.text).empty())
+        !Number(p.text).empty() || HasWidthPunctuation(p.text))
       return false;
   return !pieces.empty();
 }

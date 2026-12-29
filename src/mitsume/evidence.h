@@ -15,6 +15,8 @@ inline constexpr size_t kMaxPaths = 16;
 inline constexpr size_t kMaxReading = 64;
 inline constexpr size_t kMaxLeftContext = 24;
 
+// Literal characters allowed inside a reading, not eligible on their own.
+bool IsReadingLiteral(char32_t ch);
 bool ValidReading(std::string_view text);
 
 // Only complete Mozc surfaces can be scored. Order is part of the request.

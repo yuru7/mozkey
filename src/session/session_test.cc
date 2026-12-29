@@ -1116,19 +1116,27 @@ class SessionTest : public testing::TestWithTempUserProfile {
           const std::string key(request.key());
           auto* s = out->add_segment();
           s->set_key(key);
-          const auto add = [&](const std::string& value) {
+          const auto add = [&](const std::string& value,
+                               const std::string& path_value = "") {
             auto* c = AddCandidate(key, value, s);
             c->content_key = key;
             c->content_value = value;
             auto* path = paths->choices.add_candidate();
             *path = *c;
+            if (!path_value.empty()) {
+              path->value = path->content_value = path_value;
+            }
           };
           if (key == "あい") {
             add("愛");
             add("藍");
-          } else if (key == "しゃしんをとる") {
-            add("写真を取る");
-            add("写真を撮る");
+          } else if (key.starts_with("しゃしんをとる")) {
+            const std::string suffix =
+                key.substr(std::string("しゃしんをとる").size());
+            const std::string displayed =
+                suffix == "!" ? "！" : suffix == "?" ? "？" : suffix;
+            add("写真を取る" + displayed, "写真を取る" + suffix);
+            add("写真を撮る" + displayed, "写真を撮る" + suffix);
           } else if (key == "はし、") {
             add("橋、");
             add("箸、");
@@ -16836,8 +16844,13 @@ class FakeMitsumeWorker final : public mitsume::Worker {
     std::string best;
     if (last.reading == "あい") {
       best = "藍";
-    } else if (last.reading == "しゃしんをとる") {
-      best = "写真を撮る";
+    } else if (last.reading.starts_with("しゃしんをとる")) {
+      for (const auto& surface : last.surfaces) {
+        if (surface.starts_with("写真を撮る")) {
+          best = surface;
+          break;
+        }
+      }
     } else if (last.reading == "はし、") {
       best = "箸、";
     } else {
@@ -17305,6 +17318,62 @@ TEST_F(MitsumeEditTest, LiveBackspaceRescoresWithoutReadingHold) {
   EXPECT_SINGLE_SEGMENT("藍", command_);
 }
 
+TEST_F(MitsumeEditTest, PunctuationBackspaceWaitsForFreshScores) {
+  Init(true, 200, 600);
+  cfg_.set_use_direct_commit(false);
+  cfg_.set_punctuation_method(config::Config::TOUTEN_KUTEN);
+  session_->SetConfig(cfg_);
+  Type("shashinwotoru..");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto old_callback = command_.output().callback().session_command();
+  Fire(old_callback);
+  EXPECT_SINGLE_SEGMENT("写真を撮る。。", command_);
+  const auto before = worker_->takes;
+  const auto submits = worker_->submits;
+  worker_->busy = true;
+  KeyPress(Key::BACKSPACE);
+  EXPECT_GT(worker_->submits, submits);
+  EXPECT_EQ(worker_->last.reading, "しゃしんをとる。");
+  EXPECT_EQ(worker_->takes, before);
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto callback = command_.output().callback().session_command();
+  const auto ticket = worker_->active;
+  ASSERT_NE(ticket, 0);
+  Fire(old_callback);
+  EXPECT_EQ(worker_->active, ticket);
+  EXPECT_EQ(worker_->takes, before);
+  Fire(callback);
+  EXPECT_EQ(worker_->active, ticket);
+  EXPECT_EQ(worker_->takes, before);
+  ASSERT_TRUE(command_.output().has_callback());
+  worker_->busy = false;
+  Fire(command_.output().callback().session_command());
+  EXPECT_SINGLE_SEGMENT("写真を撮る。", command_);
+  EXPECT_EQ(worker_->takes, before + 1);
+}
+
+TEST_F(MitsumeEditTest, PunctuationBackspaceWhileBusyCanUseSpace) {
+  Init(true, 200);
+  cfg_.set_use_direct_commit(false);
+  cfg_.set_punctuation_method(config::Config::TOUTEN_KUTEN);
+  session_->SetConfig(cfg_);
+  Type("shashinwotoru..");
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  worker_->busy = true;
+  const auto before = worker_->takes;
+  KeyPress(Key::BACKSPACE);
+  EXPECT_EQ(worker_->takes, before);
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto callback = command_.output().callback().session_command();
+  worker_->busy = false;
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("写真を撮る。", command_);
+  EXPECT_EQ(worker_->takes, before + 1);
+  Fire(callback);
+  EXPECT_EQ(worker_->takes, before + 1);
+}
+
 TEST_F(MitsumeEditTest, BackspaceBelowLiveMinimumRestoresSuggestions) {
   Init(true);
   cfg_.set_use_dictionary_suggest(true);
@@ -17462,6 +17531,32 @@ TEST_F(MitsumeEditTest, PunctuationRefreshesDelayedLiveRanking) {
   EXPECT_EQ(worker_->takes, 0);
   Fire(current);
   EXPECT_SINGLE_SEGMENT("箸、", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, ExclamationWidthRefreshesLiveRanking) {
+  Init(true, 200);
+  cfg_.set_use_direct_commit(false);
+  session_->SetConfig(cfg_);
+  Type("shashinwotoru!");
+  EXPECT_EQ(worker_->last.reading, "しゃしんをとる!");
+  ASSERT_THAT(worker_->last.surfaces, ::testing::Contains("写真を撮る！"));
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  EXPECT_SINGLE_SEGMENT("写真を撮る！", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, QuestionWidthRefreshesLiveRanking) {
+  Init(true, 200);
+  cfg_.set_use_direct_commit(false);
+  session_->SetConfig(cfg_);
+  Type("shashinwotoru?");
+  EXPECT_EQ(worker_->last.reading, "しゃしんをとる?");
+  ASSERT_THAT(worker_->last.surfaces, ::testing::Contains("写真を撮る？"));
+  ASSERT_TRUE(command_.output().has_callback());
+  Fire(command_.output().callback().session_command());
+  EXPECT_SINGLE_SEGMENT("写真を撮る？", command_);
   EXPECT_EQ(worker_->takes, 1);
 }
 

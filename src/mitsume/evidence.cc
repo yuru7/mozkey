@@ -29,6 +29,10 @@ bool IsReadingPunctuation(char32_t ch) {
 
 }  // namespace
 
+bool IsReadingLiteral(char32_t ch) {
+  return IsReadingDigit(ch) || IsReadingPunctuation(ch);
+}
+
 bool ValidReading(std::string_view text) {
   if (text.empty() || text.size() > kMaxReading * 4 ||
       !Util::IsValidUtf8(text) || Util::CharsLen(text) > kMaxReading)
@@ -40,8 +44,7 @@ bool ValidReading(std::string_view text) {
   for (const char32_t ch : Util::Utf8ToUtf32(text)) {
     if (IsHiragana(ch)) {
       has_hiragana = true;
-    } else if (ch != U'ー' && !IsReadingDigit(ch) &&
-               !IsReadingPunctuation(ch)) {
+    } else if (ch != U'ー' && !IsReadingLiteral(ch)) {
       return false;
     }
   }

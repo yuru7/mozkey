@@ -6459,10 +6459,23 @@ bool Session::MaybeScheduleLiveConversion(
   pending_live_conversion_holds_passive_suggestion_ = false;
 
   if (!OutputPendingLiveConversion(command)) {
-    // Avoid showing raw hiragana fallback. If pending display cannot be built
-    // from the stable converted prefix, materialize live conversion immediately.
-    if (edited) return MaybeStartLiveConversionAfterEditing(command);
-    return MaybeStartLiveConversion(command);
+    // The old converted prefix may be longer than the edited reading.
+    // Do not consume an unsettled Mitsume ticket just to avoid raw display.
+    // An empty, detached presentation is safe and lets the same timer keep
+    // waiting without extending its original scoring deadline.
+    if (pending_mitsume_ &&
+        MitsumeClock::now() < pending_mitsume_->live_limit &&
+        !mitsume_worker_->Settled(pending_mitsume_->ticket)) {
+      pending_live_conversion_presentation_ =
+          PendingLiveConversionPresentation{};
+      if (!OutputPendingLiveConversion(command)) {
+        if (edited) return MaybeStartLiveConversionAfterEditing(command);
+        return MaybeStartLiveConversion(command);
+      }
+    } else {
+      if (edited) return MaybeStartLiveConversionAfterEditing(command);
+      return MaybeStartLiveConversion(command);
+    }
   }
 
   if (held_suggestion != nullptr) {
@@ -12501,7 +12514,8 @@ Session::PrepareLiveBackspace(const commands::Context& input_context,
   }
 
   // The composer performs the real edit. Reject chunk rewrites, pending
-  // Roman input and anything other than a single final kana deletion.
+  // Roman input and anything other than a single final kana or (for Mitsume)
+  // literal deletion. Width mismatches use the ordinary edited-reading path.
   const std::string key = composer.GetQueryForConversion();
   const std::string raw = composer.GetStringForPreedit();
   absl::string_view shorter_key, shorter_raw;
@@ -12509,7 +12523,10 @@ Session::PrepareLiveBackspace(const commands::Context& input_context,
   if (key != (continuing ? pending_live_conversion_key_ : live_conversion_key_) ||
       !Util::SplitLastChar32(key, &shorter_key, &kana) ||
       !Util::SplitLastChar32(raw, &shorter_raw, &displayed) ||
-      displayed != kana || (kana != U'ー' && (kana < U'ぁ' || kana > U'ゖ')) ||
+      displayed != kana ||
+      (kana != U'ー' && (kana < U'ぁ' || kana > U'ゖ') &&
+       !(mitsume_worker_ && config.use_mitsume_unified_ranking() &&
+         mitsume::IsReadingLiteral(kana))) ||
       (composer.GetPendingRomanInputLength() != 0 &&
        composer.GetQueryForPrediction() != key)) {
     return std::nullopt;
@@ -12584,6 +12601,12 @@ bool Session::Backspace(commands::Command* command) {
   const bool was_suppressed =
       IsLiveBackspacePending() &&
       SuppressSuggestion(pending_live_conversion_input_);
+  char32_t last = 0;
+  const bool literal_edit =
+      context_->composer().GetCursor() == context_->composer().GetLength() &&
+      Util::SplitLastChar32(context_->composer().GetQueryForConversion(),
+                            nullptr, &last) &&
+      mitsume::IsReadingLiteral(last);
   auto edit = PrepareLiveBackspace(command->input().context(), &expected_key,
                                    &expected_raw);
   CancelLiveConversionForEditing();
@@ -12593,7 +12616,12 @@ bool Session::Backspace(commands::Command* command) {
       edit && context_->composer().GetQueryForConversion() == expected_key &&
       context_->composer().GetStringForPreedit() == expected_raw &&
       context_->composer().GetCursor() == context_->composer().GetLength();
-  const bool hold_reading = context_->GetConfig().use_live_backspace_reading();
+  // Deleting punctuation or a number changes the model's sentence even if
+  // a literal segment did not expose kana. The reading-hold setting applies
+  // to kana edits; a verified literal edit still gets a fresh Mitsume preview.
+  const bool hold_reading =
+      context_->GetConfig().use_live_backspace_reading() &&
+      !(literal_edit && CanUseMitsume(command->input()));
   if (verified_edit && hold_reading) {
     // Invalidate both the previous conversion and any pending Zenz request.
     ClearLiveConversionState();

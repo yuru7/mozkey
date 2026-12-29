@@ -103,6 +103,62 @@ class RankingTest : public ::testing::Test {
   }
 };
 
+TEST_F(RankingTest, PunctuationWidthUsesRenderedNativeCandidate) {
+  key = "しゃしんをとる!?";
+  Fill(*native->add_segment(), key, {"写真を取る！？", "写真を撮る！？"});
+  graph->Add({{key, "写真を撮る!?"}});
+  graph->Add({{key, "写真を取る!?"}});
+  graph->Add({{key, "写真を撮る?!"}});
+  auto ranking = Prepare();
+  ASSERT_NE(ranking, nullptr);
+  EXPECT_EQ(ranking->surfaces(),
+            (std::vector<std::string>{"写真を取る！？", "写真を撮る！？"}));
+  ASSERT_TRUE(Select(ranking, {-5.0, 0.0}));
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "写真を撮る！？");
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(RankingTest, PunctuationWidthMatchesExistingBoundaries) {
+  key = "しゃしんをとる?はし";
+  Fill(*native->add_segment(), "しゃしんをとる", {"写真を取る", "写真を撮る"});
+  auto* symbol = native->add_segment();
+  Fill(*symbol, "?", {"？", "?"});
+  symbol->mutable_candidate(0)->category = converter::Candidate::SYMBOL;
+  symbol->mutable_candidate(1)->category = converter::Candidate::SYMBOL;
+  Fill(*native->add_segment(), "はし", {"橋", "箸"});
+  // The lattice uses a different boundary and half-width punctuation.
+  graph->Add({{key, "写真を撮る?橋"}});
+  auto ranking = Prepare();
+  ASSERT_NE(ranking, nullptr);
+  EXPECT_EQ(ranking->surfaces(),
+            (std::vector<std::string>{"写真を取る？橋", "写真を撮る？橋"}));
+  ASSERT_TRUE(Select(ranking, {-5.0, 0.0}));
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "写真を撮る");
+  EXPECT_EQ(current.conversion_segment(1).candidate(0).value, "？");
+  EXPECT_EQ(calls, 0);
+}
+
+TEST_F(RankingTest, PunctuationWidthPreservesHalfWidthPreference) {
+  key = "はし!";
+  Fill(*native->add_segment(), key, {"橋!", "箸!"});
+  graph->Add({{key, "箸！"}});
+  auto ranking = Prepare();
+  ASSERT_NE(ranking, nullptr);
+  EXPECT_EQ(ranking->surfaces(), (std::vector<std::string>{"橋!", "箸!"}));
+  ASSERT_TRUE(Select(ranking, {-5.0, 0.0}));
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "箸!");
+}
+
+TEST_F(RankingTest, PunctuationWidthCannotBypassProtectedAlias) {
+  key = "しゃしんをとる!";
+  auto* s = native->add_segment();
+  Fill(*s, key, {"写真を取る！", "写真を撮る！", "写真を撮る!"});
+  s->mutable_candidate(1)->ranking_constraints =
+      RankingConstraint::HISTORY_PLACEMENT;
+  graph->Add({{key, "写真を撮る!"}});
+  EXPECT_EQ(Prepare(), nullptr);
+}
+
 TEST_F(RankingTest, KeepsReservedSlotsAndDoesNotLearnAnAutomaticPromotion) {
   auto& s = Hashi();
   s.mutable_candidate(1)->attributes |= Attribute::USER_DICTIONARY;
