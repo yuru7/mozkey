@@ -415,17 +415,35 @@ void FillMozcContextForOnKey(
   // TSF read. A timer carries only focus and privacy information.
   mozc_context->set_mitsume_context_policy(Context::MITSUME_BLOCKED);
 
+  const auto& cached_scopes = text_service->GetThreadContext()
+                                  ->GetInputModeManager()
+                                  ->CachedInputScopesForVeto();
+  const bool cached_private =
+      TipSurroundingTextUtil::ContainsPrivateInputScope(cached_scopes);
+
   // The legacy generic surrounding-text read is performed by OnKey before the
   // fallback TestSendKey decision. Reuse that exact result here so moving the
   // read earlier does not add another synchronous TSF edit session.
   if (generic_info == nullptr) {
+    // A failed TSF/IMM32 read cannot provide document context, but a local
+    // score for the current reading is still possible. Retain any cached
+    // private-input veto on persistent learning and cached secret-field veto.
+    const TipSurroundingTextInfo unavailable;
+    if (cached_private) mozc_context->set_is_private_input(true);
+    if (unavailable.AllowsMitsumeWithoutContext(cached_scopes)) {
+      mozc_context->set_mitsume_contextless(true);
+    }
     return;
   }
 
   // IS_PRIVATE is a learning-policy signal, not a text-access restriction.
   // Preserve generic/Zenz surrounding context while propagating the private
   // origin to the server.
-  if (generic_info->is_private_input_scope) {
+  if (generic_info->is_private_input_scope ||
+      (cached_private &&
+       (generic_info->scope_status ==
+            TipSurroundingTextInfo::ScopeStatus::kUnavailable ||
+        generic_info->used_legacy_imm32_fallback))) {
     mozc_context->set_is_private_input(true);
   }
 
@@ -438,7 +456,7 @@ void FillMozcContextForOnKey(
   }
 
   if (generic_info->local_lexicon_normal_input &&
-      !generic_info->is_private_input_scope &&
+      !mozc_context->is_private_input() &&
       !generic_info->used_legacy_imm32_fallback) {
     mozc_context->set_local_lexicon_normal_input(true);
   }
@@ -458,12 +476,16 @@ void FillMozcContextForOnKey(
   // The IMM32 document-feed fallback has no TSF InputScope signal. Preserve
   // its generic Mozc context for compatibility, but explicitly prevent Zenz
   // from falling back to those generic fields.
+  const bool allow_contextless =
+      generic_info->AllowsMitsumeWithoutContext(cached_scopes);
   if (generic_info->used_legacy_imm32_fallback) {
+    if (allow_contextless) mozc_context->set_mitsume_contextless(true);
     SetZenzContextUnavailable(mozc_context);
     return;
   }
 
-  if (generic_info->AllowsMitsume()) {
+  if (allow_contextless && !mozc_context->is_private_input() &&
+      generic_info->AllowsMitsume()) {
     // A nonempty prefix can also contain the visible result committed by
     // this key. Session validates that suffix when starting the next word.
     const bool empty_preedit =
@@ -471,12 +493,11 @@ void FillMozcContextForOnKey(
     mozc_context->set_mitsume_context_policy(
         empty_preedit ? Context::MITSUME_CONTINUATION_ONLY
                       : Context::MITSUME_ALLOWED);
-  } else if (generic_info->CanCheckMitsumePreedit(
-                 text_service->GetThreadContext()
-                     ->GetInputModeManager()
-                     ->CachedInputScopesForVeto())) {
-    // Keep the ordinary policy blocked, including for older servers.
-    mozc_context->set_mitsume_preedit_only(true);
+  } else if (allow_contextless) {
+    // Unknown/unsupported scopes, private fields and failed text retrieval
+    // all fall back to candidate-only scoring. Keep the ordinary policy
+    // blocked so older servers cannot use the document context.
+    mozc_context->set_mitsume_contextless(true);
   }
 
   if (zenz_context_request.empty()) {
@@ -508,8 +529,17 @@ void FillMozcContextForOnKey(
   if (has_trusted_extended_info &&
       extended_info.scope_status ==
           TipSurroundingTextInfo::ScopeStatus::kRestricted) {
+    // An extended read may reveal a secret scope or a private transition.
+    // Otherwise a merely unsupported scope can downgrade to candidate-only
+    // scoring, but cannot turn a previous explicit veto into permission.
+    const bool was_allowed = mozc_context->mitsume_contextless() ||
+        mozc_context->mitsume_context_policy() != Context::MITSUME_BLOCKED;
+    const bool allow_downgrade =
+        was_allowed && extended_info.AllowsMitsumeWithoutContext(cached_scopes) &&
+        extended_info.is_private_input_scope == mozc_context->is_private_input();
     mozc_context->set_mitsume_context_policy(Context::MITSUME_BLOCKED);
     mozc_context->clear_mitsume_preedit_only();
+    mozc_context->set_mitsume_contextless(allow_downgrade);
   }
   if (has_trusted_extended_info && extended_info.typing_sound_scope_blocked) {
     typing_sound_scope_blocked = true;

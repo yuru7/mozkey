@@ -17413,6 +17413,87 @@ TEST_F(MitsumeEditTest, SpaceConsumesPendingPreviewOnce) {
   EXPECT_EQ(worker_->takes, 1);
 }
 
+TEST_F(MitsumeEditTest, EscapeThenSpaceRequestsFreshMitsumeScores) {
+  Init(false);
+  Type("ai");
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  const auto submitted = worker_->submits;
+  EXPECT_EQ(worker_->takes, 1);
+  KeyPress(Key::ESCAPE);
+  EXPECT_EQ(session_->context().state(), ImeContext::COMPOSITION);
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  EXPECT_GT(worker_->submits, submitted);
+  EXPECT_EQ(worker_->takes, 2);
+}
+
+TEST_F(MitsumeEditTest, ContextlessOrdinaryInput) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  ctx_.set_mitsume_contextless(true);
+  ctx_.clear_preceding_text();
+  Type("ai");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_TRUE(worker_->last.left.empty());
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, ContextlessCannotOverridePasswordField) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  ctx_.set_mitsume_contextless(true);
+  ctx_.set_input_field_type(commands::Context::PASSWORD);
+  Type("ai");
+  EXPECT_EQ(worker_->submits, 0);
+  EXPECT_EQ(worker_->active, 0);
+}
+
+TEST_F(MitsumeEditTest, ContextlessPrivateInputNeverPassesLeftContext) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  ctx_.set_mitsume_contextless(true);
+  ctx_.set_is_private_input(true);
+  ctx_.set_preceding_text("食事に使う");
+  Type("ai");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_TRUE(worker_->last.left.empty());
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, LostTextRangeRescoresWithoutDocumentContext) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_ALLOWED);
+  Type("ai");
+  ASSERT_NE(worker_->active, 0);
+  EXPECT_FALSE(worker_->last.left.empty());
+  const auto submitted = worker_->submits;
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  ctx_.set_mitsume_contextless(true);
+  ctx_.clear_preceding_text();
+  KeyPress(Key::SPACE);
+  EXPECT_GT(worker_->submits, submitted);
+  EXPECT_TRUE(worker_->last.left.empty());
+  EXPECT_SINGLE_SEGMENT("藍", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
+TEST_F(MitsumeEditTest, ContextlessPermissionRevokedOnRestrictedKey) {
+  Init(false);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  ctx_.set_mitsume_contextless(true);
+  ctx_.clear_preceding_text();
+  Type("ai");
+  ASSERT_NE(worker_->active, 0);
+  ctx_.clear_mitsume_contextless();
+  Type("u");
+  EXPECT_EQ(worker_->active, 0);
+}
+
 TEST_F(MitsumeEditTest, SecurityS3SameReadingAcrossPrivateFocusChange) {
   Init(true, 228);
   ctx_.set_preceding_text("川に架かる");

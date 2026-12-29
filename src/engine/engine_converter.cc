@@ -326,7 +326,10 @@ std::shared_ptr<MitsumeRanking> EngineConverter::PrepareMitsume(
     const composer::Composer& composer, const commands::Context& context) const {
   if (!config_->use_mitsume_unified_ranking() || config_->incognito_mode() ||
       !conversion_preferences_.use_history || request_->is_incognito_mode() ||
-      context.is_private_input() ||
+      (context.is_private_input() &&
+       !(context.mitsume_contextless() &&
+         context.has_mitsume_context_policy() &&
+         context.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED)) ||
       context.input_field_type() != commands::Context::NORMAL ||
       composer.GetInputFieldType() != commands::Context::NORMAL ||
       ExactCandidateOnlyRule(composer, *config_, *request_)) {
@@ -409,7 +412,11 @@ bool EngineConverter::Convert(const composer::Composer& composer,
       preferences.mitsume_ranking && preferences.mitsume_evidence &&
       preferences.use_history && !preferences.ignore_zenz_feedback &&
       effective_config->use_mitsume_unified_ranking() &&
-      !conversion_request.incognito_mode() && !context.is_private_input() &&
+      !conversion_request.incognito_mode() &&
+      (!context.is_private_input() ||
+       (context.mitsume_contextless() &&
+        context.has_mitsume_context_policy() &&
+        context.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED)) &&
       context.input_field_type() == commands::Context::NORMAL &&
       composer.GetInputFieldType() == commands::Context::NORMAL &&
       !EffectivePin(conversion_request.key(), scope) &&

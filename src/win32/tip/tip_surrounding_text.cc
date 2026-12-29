@@ -71,6 +71,20 @@ bool HasSensitiveOrUnsupportedScope(
   return false;
 }
 
+// Mitsume's contextless worker is local and does not consume document
+// context. Only explicitly reported secret fields veto this mode. Do not
+// reuse this less restrictive predicate for learning, Zenz, or typing sound.
+bool HasMitsumeSecretScope(const std::vector<InputScope>& input_scopes) {
+  for (const InputScope scope : input_scopes) {
+    if (scope == IS_PASSWORD || scope == IS_NUMERIC_PASSWORD ||
+        scope == IS_NUMERIC_PIN || scope == IS_ALPHANUMERIC_PIN ||
+        scope == IS_ALPHANUMERIC_PIN_SET) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class SurroudingTextUpdater final : public TipComImplements<ITfEditSession> {
  public:
   SurroudingTextUpdater(wil::com_ptr_nothrow<ITfContext> context,
@@ -477,6 +491,7 @@ bool TipSurroundingText::DeletePrecedingText(
 void TipSurroundingTextInfo::SetInputScopes(
     const std::vector<InputScope>& input_scopes) {
   const bool sensitive = HasSensitiveOrUnsupportedScope(input_scopes);
+  mitsume_secret_scope = HasMitsumeSecretScope(input_scopes);
   if (sensitive) {
     scope_status = ScopeStatus::kRestricted;
   } else {
@@ -508,6 +523,12 @@ bool TipSurroundingTextInfo::CanCheckMitsumePreedit(
   // Require an empty start. During our own composition Session must match
   // the whole preceding string against the previous visible preedit.
   return in_composition ? !preceding_text.empty() : preceding_text.empty();
+}
+
+bool TipSurroundingTextInfo::AllowsMitsumeWithoutContext(
+    const std::vector<InputScope>& cached_scopes) const {
+  return !mitsume_secret_scope && !is_password_input_scope &&
+         !HasMitsumeSecretScope(cached_scopes);
 }
 
 bool TipSurroundingTextInfo::AllowsMitsume() const {

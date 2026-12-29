@@ -72,6 +72,11 @@ struct TipSurroundingTextInfo {
   enum class ScopeStatus { kUnavailable, kUnspecified, kOrdinary, kRestricted };
   ScopeStatus scope_status = ScopeStatus::kUnavailable;
   bool AllowsMitsume() const;
+  // Contextless Mitsume uses a denylist: a missing or unknown scope is not
+  // a veto. Explicit password and PIN scopes (including cached ones) are.
+  bool mitsume_secret_scope = false;
+  bool AllowsMitsumeWithoutContext(
+      const std::vector<InputScope>& cached_scopes) const;
 
   // GetValue itself returned E_FAIL. This is still kUnavailable.
   bool scope_value_read_failed = false;

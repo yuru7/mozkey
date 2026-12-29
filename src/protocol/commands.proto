@@ -595,6 +595,11 @@ message Context {
   // Does not authorize surrounding text, learning or AI correction.
   optional bool mitsume_preedit_only = 1013 [default = false];
 
+  // Explicit authorization to score only candidate surfaces, without passing
+  // document context to Mitsume. Keep MITSUME_BLOCKED for old servers.
+  // This is independent of private input's persistent-learning restriction.
+  optional bool mitsume_contextless = 1014 [default = false];
+
   // If this is true, suggestion feature is disabled regardless the
   // configuration.  If this is false, suggestion feature is followed
   // by the user's configuration.  If you want to omit interim

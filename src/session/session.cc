@@ -2800,15 +2800,37 @@ bool Session::SendKey(commands::Command* command) {
   if ((context_->state() == ImeContext::COMPOSITION ||
        context_->state() == ImeContext::CONVERSION) &&
       context_->client_context().has_mitsume_context_policy() &&
-      (now.is_private_input() ||
+      (now.is_private_input() !=
+           context_->client_context().is_private_input() ||
+       (now.is_private_input() && !now.mitsume_contextless()) ||
        now.input_field_type() != commands::Context::NORMAL ||
        (now.has_mitsume_context_policy() &&
         now.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED &&
-        !now.mitsume_preedit_only()))) {
+        !now.mitsume_preedit_only() && !now.mitsume_contextless()))) {
     auto* start = context_->mutable_client_context();
     start->clear_mitsume_preedit_only();
+    start->clear_mitsume_contextless();
     start->set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
     DiscardMitsume();
+  } else if ((context_->state() == ImeContext::COMPOSITION ||
+              context_->state() == ImeContext::CONVERSION) &&
+             context_->client_context().mitsume_context_policy() ==
+                 commands::Context::MITSUME_ALLOWED &&
+             context_->client_context().has_revision() && now.has_revision() &&
+             context_->client_context().revision() == now.revision() &&
+             !context_->client_context().is_private_input() &&
+             !now.is_private_input() &&
+             now.has_mitsume_context_policy() &&
+             now.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED &&
+             now.mitsume_contextless() && !now.mitsume_preedit_only() &&
+             now.input_field_type() == commands::Context::NORMAL) {
+    // An already-authorized ordinary composition may lose its text range.
+    // Permanently downgrade this composition, never reuse scores with context.
+    auto* start = context_->mutable_client_context();
+    start->set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+    start->set_mitsume_contextless(true);
+    DiscardMitsume();
+    prepare_on_space_ = true;
   }
   const auto& cfg = context_->GetConfig();
   const bool live = context_->state() == ImeContext::CONVERSION &&
@@ -6074,6 +6096,13 @@ void Session::AttachDelayedLiveConversionCallback(
 }
 
 namespace {
+bool IsMitsumeContextlessSnapshot(const commands::Context& ctx) {
+  return ctx.mitsume_contextless() && ctx.has_mitsume_context_policy() &&
+         ctx.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED &&
+         !ctx.mitsume_preedit_only() &&
+         ctx.input_field_type() == commands::Context::NORMAL;
+}
+
 bool IsMitsumePreeditSnapshot(const commands::Context& ctx) {
   return ctx.mitsume_preedit_only() && ctx.has_mitsume_context_policy() &&
          ctx.mitsume_context_policy() == commands::Context::MITSUME_BLOCKED &&
@@ -6119,8 +6148,7 @@ bool Session::CanUseMitsume(const commands::Input& input) const {
       context_->state() != ImeContext::COMPOSITION ||
       !context_->converter().conversion_preferences().use_history ||
       !client.has_revision() || !now.has_revision() ||
-      client.revision() != now.revision() || client.is_private_input() ||
-      now.is_private_input() ||
+      client.revision() != now.revision() ||
       client.input_field_type() != commands::Context::NORMAL ||
       now.input_field_type() != commands::Context::NORMAL ||
       composer.GetInputFieldType() != commands::Context::NORMAL ||
@@ -6134,6 +6162,29 @@ bool Session::CanUseMitsume(const commands::Input& input) const {
   const bool delayed =
       input.type() == commands::Input::SEND_COMMAND &&
       input.command().type() == commands::SessionCommand::APPLY_LIVE_CONVERSION;
+  // A frozen contextless start never upgrades to document-context scoring.
+  // The timer only consumes an existing ticket for the same focus revision.
+  if (IsMitsumeContextlessSnapshot(client)) {
+    if (delayed) {
+      return cfg.use_live_conversion() && !now.has_mitsume_context_policy() &&
+             !now.mitsume_contextless() && !now.mitsume_preedit_only() &&
+             !now.has_preceding_text() && !now.has_following_text() &&
+             (!now.is_private_input() || client.is_private_input());
+    }
+    if (client.is_private_input() != now.is_private_input()) return false;
+    if (IsMitsumeContextlessSnapshot(now)) return true;
+    // A normal host may recover its text read on the next key. Keep the
+    // original contextless policy rather than importing its new document text.
+    return !client.is_private_input() && now.has_mitsume_context_policy() &&
+           (now.mitsume_context_policy() == commands::Context::MITSUME_ALLOWED ||
+            now.mitsume_context_policy() ==
+                commands::Context::MITSUME_CONTINUATION_ONLY) &&
+           !now.mitsume_preedit_only() && !now.mitsume_contextless();
+  }
+  if (client.is_private_input() || now.is_private_input() ||
+      client.mitsume_contextless() || now.mitsume_contextless()) {
+    return false;
+  }
   if (client.mitsume_preedit_only() || now.mitsume_preedit_only()) {
     if (!IsMitsumePreeditSnapshot(client) || !client.preceding_text().empty()) {
       return false;
@@ -6195,7 +6246,7 @@ std::optional<mitsume::Query> Session::MitsumeQuery(
   context.left_max_chars = mitsume::kMaxLeftContext;
   return mitsume::Query{
       reading,
-      client.mitsume_preedit_only()
+      (client.mitsume_preedit_only() || IsMitsumeContextlessSnapshot(client))
           ? std::string()
           : zenz_context_assembler_.Assemble(context).left.prompt_context,
       {},
@@ -12724,6 +12775,14 @@ bool Session::ConvertCancel(commands::Command* command) {
     Output(command);
   } else {
     OutputComposition(command);
+  }
+  // Esc returns to an uncommitted reading. Never reuse a consumed ticket.
+  // Try to prepare now; if this key's TSF snapshot still includes the old
+  // converted preedit, revalidate and prepare on the next explicit Space.
+  if (command->input().type() == commands::Input::SEND_KEY &&
+      command->input().has_key()) {
+    PrepareMitsume(command->input());
+    prepare_on_space_ = !pending_mitsume_;
   }
   return true;
 }

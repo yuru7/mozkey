@@ -121,6 +121,36 @@ TEST(TipSurroundingTextInfoTest, MitsumePreeditVetoesUnsafeReads) {
   }
 }
 
+TEST(TipSurroundingTextInfoTest, MitsumeContextlessDenylist) {
+  TipSurroundingTextInfo info;
+  // No scope, failed read, empty scope and unknown/unsupported scope are
+  // eligible for candidate-only scoring, not document context.
+  EXPECT_TRUE(info.AllowsMitsumeWithoutContext({}));
+  EXPECT_FALSE(info.AllowsMitsume());
+  info.scope_value_read_failed = true;
+  EXPECT_TRUE(info.AllowsMitsumeWithoutContext({}));
+  info.SetInputScopes({});
+  EXPECT_TRUE(info.AllowsMitsumeWithoutContext({}));
+  info.SetInputScopes({IS_PHRASELIST});
+  EXPECT_TRUE(info.AllowsMitsumeWithoutContext({}));
+  EXPECT_FALSE(info.AllowsMitsume());
+
+  info.SetInputScopes({IS_TEXT});
+  EXPECT_TRUE(info.AllowsMitsumeWithoutContext({}));
+  info.SetInputScopes({IS_PRIVATE});
+  EXPECT_TRUE(info.AllowsMitsumeWithoutContext({IS_PRIVATE}));
+  info.used_legacy_imm32_fallback = true;
+  EXPECT_TRUE(info.AllowsMitsumeWithoutContext({}));
+
+  for (InputScope secret : {IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN,
+                           IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET}) {
+    TipSurroundingTextInfo unknown;
+    EXPECT_FALSE(unknown.AllowsMitsumeWithoutContext({secret}));
+    info.SetInputScopes({IS_PRIVATE, secret});
+    EXPECT_FALSE(info.AllowsMitsumeWithoutContext({}));
+  }
+}
+
 TEST(TipSurroundingTextInfoTest, MitsumeAtBlankStartUsesGenericRead) {
   TipSurroundingTextInfo info;
   info.has_preceding_text = info.has_following_text = true;
