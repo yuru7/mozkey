@@ -1129,6 +1129,9 @@ class SessionTest : public testing::TestWithTempUserProfile {
           } else if (key == "しゃしんをとる") {
             add("写真を取る");
             add("写真を撮る");
+          } else if (key == "はし、") {
+            add("橋、");
+            add("箸、");
           } else if (key == "きかん") {
             add("期間");
             add("機関");
@@ -16835,6 +16838,8 @@ class FakeMitsumeWorker final : public mitsume::Worker {
       best = "藍";
     } else if (last.reading == "しゃしんをとる") {
       best = "写真を撮る";
+    } else if (last.reading == "はし、") {
+      best = "箸、";
     } else {
       best = last.left == "食事に使う" ? "箸" : "橋";
     }
@@ -17413,6 +17418,53 @@ TEST_F(MitsumeEditTest, SpaceConsumesPendingPreviewOnce) {
   EXPECT_EQ(worker_->takes, 1);
 }
 
+TEST_F(MitsumeEditTest, PunctuationRefreshesContextlessSpaceRanking) {
+  Init(false);
+  cfg_.set_use_direct_commit(false);
+  cfg_.set_punctuation_method(config::Config::TOUTEN_KUTEN);
+  session_->SetConfig(cfg_);
+  ctx_.set_mitsume_context_policy(commands::Context::MITSUME_BLOCKED);
+  ctx_.set_mitsume_contextless(true);
+  ctx_.clear_preceding_text();
+  Type("hashi");
+  ASSERT_NE(worker_->active, 0);
+  const auto previous = worker_->active;
+  Type(",");
+  ASSERT_GT(worker_->active, previous);
+  EXPECT_EQ(worker_->last.reading, "はし、");
+  EXPECT_TRUE(worker_->last.left.empty());
+  ASSERT_THAT(worker_->last.surfaces, ::testing::Contains("箸、"));
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("箸、", command_);
+  EXPECT_EQ(worker_->takes, 1);
+  KeyPress(Key::ESCAPE);
+  KeyPress(Key::SPACE);
+  EXPECT_SINGLE_SEGMENT("箸、", command_);
+  EXPECT_EQ(worker_->takes, 2);
+}
+
+TEST_F(MitsumeEditTest, PunctuationRefreshesDelayedLiveRanking) {
+  Init(true, 200);
+  cfg_.set_use_direct_commit(false);
+  cfg_.set_punctuation_method(config::Config::TOUTEN_KUTEN);
+  session_->SetConfig(cfg_);
+  Type("hashi");
+  ASSERT_NE(worker_->active, 0);
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto previous = worker_->active;
+  const auto stale = command_.output().callback().session_command();
+  Type(",");
+  ASSERT_GT(worker_->active, previous);
+  EXPECT_EQ(worker_->last.reading, "はし、");
+  ASSERT_TRUE(command_.output().has_callback());
+  const auto current = command_.output().callback().session_command();
+  Fire(stale);
+  EXPECT_EQ(worker_->takes, 0);
+  Fire(current);
+  EXPECT_SINGLE_SEGMENT("箸、", command_);
+  EXPECT_EQ(worker_->takes, 1);
+}
+
 TEST_F(MitsumeEditTest, EscapeThenSpaceRequestsFreshMitsumeScores) {
   Init(false);
   Type("ai");
@@ -17598,7 +17650,7 @@ TEST_F(MitsumeEditTest, DeferredPreviewChainsToZenzAndReverts) {
   EXPECT_EQ(worker_->takes, 1);
 }
 
-TEST_F(SessionTest, MitsumeQuantityWaitsForKanaAndRespectsPrivateInput) {
+TEST_F(SessionTest, MitsumeQuantityWithKanaRespectsPrivateInput) {
   for (bool private_input : {false, true}) {
     MockEngine engine;
     auto converter = CreateMitsumeConverter(&engine);
@@ -17612,16 +17664,29 @@ TEST_F(SessionTest, MitsumeQuantityWaitsForKanaAndRespectsPrivateInput) {
     auto ctx = MitsumeContext();
     ctx.set_is_private_input(private_input);
     commands::Command command;
-    InsertCharacterCharsWithContext("kuruma1", ctx, &session, &command);
+    InsertCharacterCharsWithContext("5", ctx, &session, &command);
     EXPECT_EQ(worker->active, 0);
-    InsertCharacterCharsWithContext("dai", ctx, &session, &command);
+    EXPECT_EQ(worker->submits, 0);
+    InsertCharacterCharsWithContext("000ko", ctx, &session, &command);
     if (private_input) {
       EXPECT_EQ(worker->submits, 0);
     } else {
       ASSERT_NE(worker->active, 0);
-      EXPECT_EQ(worker->last.reading, "くるま1だい");
-      InsertCharacterCharsWithContext("2ko", ctx, &session, &command);
-      EXPECT_EQ(worker->active, 0);
+      EXPECT_EQ(worker->last.reading, "5000こ");
+    }
+    InsertCharacterCharsWithContext("to2", ctx, &session, &command);
+    if (private_input) {
+      EXPECT_EQ(worker->submits, 0);
+    } else {
+      ASSERT_NE(worker->active, 0);
+      EXPECT_EQ(worker->last.reading, "5000こと2");
+    }
+    InsertCharacterCharsWithContext("ko", ctx, &session, &command);
+    if (private_input) {
+      EXPECT_EQ(worker->submits, 0);
+    } else {
+      ASSERT_NE(worker->active, 0);
+      EXPECT_EQ(worker->last.reading, "5000こと2こ");
     }
   }
 }

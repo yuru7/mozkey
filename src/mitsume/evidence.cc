@@ -10,26 +10,42 @@
 #include "base/util.h"
 
 namespace mozc::mitsume {
+namespace {
+
+bool IsHiragana(char32_t ch) {
+  return ch >= 0x3041 && ch <= 0x3096;
+}
+
+bool IsReadingDigit(char32_t ch) {
+  return (ch >= U'0' && ch <= U'9') || (ch >= U'０' && ch <= U'９');
+}
+
+bool IsReadingPunctuation(char32_t ch) {
+  // Ordinary Japanese prose, including incomplete quotations and clauses.
+  constexpr std::u32string_view kAllowed =
+      U"、。，．,.？！?!「」『』（）()・…‥〜～ 　";
+  return kAllowed.find(ch) != std::u32string_view::npos;
+}
+
+}  // namespace
+
 bool ValidReading(std::string_view text) {
   if (text.empty() || text.size() > kMaxReading * 4 ||
       !Util::IsValidUtf8(text) || Util::CharsLen(text) > kMaxReading)
     return false;
-  // Allow one short quantity inside a kana reading, e.g. くるま1だい.
-  // Don't submit a number on its own, at the cursor, or in an identifier.
-  const auto chars = Util::Utf8ToUtf32(text);
-  size_t digits = 0;
-  for (size_t i = 0; i < chars.size(); ++i) {
-    const char32_t ch = chars[i];
-    if ((ch >= 0x3041 && ch <= 0x3096) || ch == 0x30fc) continue;
-    const bool narrow = ch >= U'0' && ch <= U'9';
-    if (!narrow && (ch < U'０' || ch > U'９')) return false;
-    if (i == 0 || i + 1 == chars.size() || ++digits > 3) return false;
-    if (digits > 1) {
-      const char32_t zero = narrow ? U'0' : U'０';
-      if (chars[i - 1] < zero || chars[i - 1] > zero + 9) return false;
+  // Accept ordinary prose and intermediate numeric expressions without
+  // validating number formats. A number or symbol sequence alone is not
+  // eligible; the session still applies its existing privacy checks.
+  bool has_hiragana = false;
+  for (const char32_t ch : Util::Utf8ToUtf32(text)) {
+    if (IsHiragana(ch)) {
+      has_hiragana = true;
+    } else if (ch != U'ー' && !IsReadingDigit(ch) &&
+               !IsReadingPunctuation(ch)) {
+      return false;
     }
   }
-  return true;
+  return has_hiragana;
 }
 
 bool ValidSurfaces(const std::vector<std::string>& surfaces) {

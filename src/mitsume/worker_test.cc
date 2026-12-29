@@ -55,13 +55,62 @@ TEST(MitsumeProtocolTest, OnlyExactSurfacesAndApprovedContext) {
   EXPECT_EQ(result->scores.at(1), -6);
 }
 
-TEST(MitsumeProtocolTest, QuantityInsideKanaReading) {
-  for (const auto* key : {"くるま1だい", "くるま１０だい", "ほん123さつ"})
-    EXPECT_FALSE(MakeRequest(7, {key, "", {"車1台", "車1代"}}).empty());
-  for (const auto* key :
-       {"1", "1だい", "くるま1", "くるま1dai", "くるま1２だい",
-        "くるま1だい2こ", "くるま1234だい", "あ1.5い", "あ1-2い"})
-    EXPECT_TRUE(MakeRequest(7, {key, "", {"車1台", "車1代"}}).empty());
+TEST(MitsumeProtocolTest, NumericExpressionsInKanaReading) {
+  const std::vector<std::string> surfaces = {"5,000個", "5,000戸"};
+  for (const auto* key : {
+           "くるま1だい", "くるま１０だい", "ほん123さつ", "1だい",
+           "くるま1", "くるま1２だい", "くるま1だい2こ", "くるま1234だい",
+           "5,000こ", "５，０００こ", "5、000こ", "1.5きろ", "１．５きろ",
+           "3にんでかいぎする", "2026ねん12がつ29にち", "123456789えん",
+           "3.1415926535というすうち", "あ1.5い", "あ1。5い", "あ1．5い",
+           "あ1，000い", "あ1,000い", "あ、1だい", "あ,1だい", "あ1、",
+           "あ1.", "あ1,2い", "あ1 2い", "あ1、2い", "あ1２い",
+           "くるま1234だい。", "りんご3ことみかん5こ"}) {
+    EXPECT_TRUE(ValidReading(key)) << key;
+    EXPECT_FALSE(MakeRequest(7, {key, "", surfaces}).empty()) << key;
+  }
+  const Query q{"5,000こ", "", surfaces};
+  const auto result = ParseEvidence(
+      R"({"version":2,"id":7,"surfaces":["5,000個","5,000戸"],"scores":[-3.2,-6]})",
+      7, q);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(result->Matches(q.reading, q.surfaces));
+  EXPECT_TRUE(ValidReading(std::string(63, '9') + "あ"));
+  EXPECT_FALSE(ValidReading(std::string(64, '9') + "あ"));
+}
+
+TEST(MitsumeProtocolTest, JapaneseReadingWithPunctuation) {
+  const std::vector<std::string> surfaces = {"橋、", "箸、"};
+  for (const auto* key : {
+           "へんかんのせいどがどれくらいでるのかきになりすぎて、",
+           "はし。", "はし，", "はし．", "はし,", "はし.",
+           ",はし", ".はし", "はし,はし", "はし.はし", "はし？！", "はし?!",
+           "「はし", "『はし』", "（はし）", "(はし)", "は・し",
+           "はし…‥", "はし〜～", "は し", "は　し",
+           "はし、はし", "「くるま1だい。」", "くるま１０だい、"}) {
+    EXPECT_TRUE(ValidReading(key)) << key;
+    EXPECT_FALSE(MakeRequest(7, {key, "", surfaces}).empty()) << key;
+  }
+  const Query q{"はし、", "", surfaces};
+  const auto result = ParseEvidence(
+      R"({"version":2,"id":7,"surfaces":["橋、","箸、"],"scores":[-3.2,-6]})",
+      7, q);
+  ASSERT_NE(result, nullptr);
+  EXPECT_TRUE(result->Matches(q.reading, q.surfaces));
+}
+
+TEST(MitsumeProtocolTest, ReadingRequiresKanaAndAllowedCharacters) {
+  const std::vector<std::string> surfaces = {"橋", "箸"};
+  for (const auto* key : {
+           "", "、。！？", ",.", "ー…", "　 ", "「123」", "１２３。", "123.",
+           "1", "123456789", "5,000", "1.5", "1２", "くるま1dai", "あ1-2い",
+           "はしt", "example.com", "https://example.com", "あ@い",
+           "あ/い", "あ\nい", "あ\tい", "カタカナ"}) {
+    EXPECT_FALSE(ValidReading(key)) << key;
+    EXPECT_TRUE(MakeRequest(7, {key, "", surfaces}).empty()) << key;
+  }
+  EXPECT_TRUE(ValidReading(std::string(63, ' ') + "あ"));
+  EXPECT_FALSE(ValidReading(std::string(64, ' ') + "あ"));
 }
 
 TEST(MitsumeProtocolTest, MalformedOrUnrelatedResponses) {
