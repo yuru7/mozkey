@@ -103,6 +103,85 @@ class RankingTest : public ::testing::Test {
   }
 };
 
+TEST_F(RankingTest, KanaCanSelectLexicalHomophonesButNotChangeNumbers) {
+  struct Example {
+    const char* reading;
+    const char* numeral;
+    const char* word;
+    const char* digits;
+  };
+  for (const Example example : {Example{"に", "二", "に", "2"},
+                                Example{"いち", "一", "位置", "1"},
+                                Example{"せん", "千", "線", "1000"},
+                                Example{"にじゅう", "二十", "二重", "20"}}) {
+    key = example.reading;
+    SCOPED_TRACE(key);
+    native = std::make_unique<Segments>();
+    graph = std::make_unique<Graph>(calls);
+    Fill(*native->add_segment(), key,
+         {example.numeral, example.word, "三", example.digits});
+    for (const char* text : {example.word, "三", example.digits})
+      graph->Add({{key, text}});
+    auto ranking = Prepare();
+    ASSERT_TRUE(ranking);
+    EXPECT_EQ(ranking->surfaces(),
+              (std::vector<std::string>{example.numeral, example.word}));
+    ASSERT_TRUE(Select(ranking, {-5.0, 0.0}));
+    EXPECT_EQ(current.conversion_segment(0).candidate(0).value, example.word);
+    current.Clear();
+  }
+}
+
+TEST_F(RankingTest, ExplicitDigitsCannotBecomeWordsEvenWithKanjiHead) {
+  for (const char* input : {"2", "２", "2じゅう", "に0"}) {
+    key = input;
+    SCOPED_TRACE(key);
+    native = std::make_unique<Segments>();
+    graph = std::make_unique<Graph>(calls);
+    Fill(*native->add_segment(), key, {"二", "に"});
+    graph->Add({{key, "に"}});
+    EXPECT_EQ(Prepare(), nullptr);
+  }
+}
+
+TEST_F(RankingTest, KanaNumeralStillHonorsNoTop) {
+  key = "いち";
+  auto& segment = *native->add_segment();
+  Fill(segment, key, {"一", "位置"});
+  segment.mutable_candidate(1)->ranking_constraints = RankingConstraint::NO_TOP;
+  graph->Add({{key, "位置"}});
+  EXPECT_EQ(Prepare(), nullptr);
+}
+
+TEST_F(RankingTest, KeepsNumericBoundaryWhileAllowingSameSpanWord) {
+  key = "にじゅう";
+  Fill(*native->add_segment(), key, {"二十", "二重"});
+  graph->Add({{"に", "に"}, {"じゅう", "銃"}});
+  graph->Add({{key, "二重"}});
+  graph->eager = true;
+  auto ranking = Prepare();
+  ASSERT_TRUE(ranking);
+  EXPECT_EQ(calls, 0);  // CutsAnchor rejects the split before Restore.
+  EXPECT_EQ(ranking->surfaces(), (std::vector<std::string>{"二十", "二重"}));
+}
+
+TEST_F(RankingTest, KeepsQuantitySeparateFromCounter) {
+  key = "にじゅうだい";
+  Fill(*native->add_segment(), "にじゅう", {"二十"});
+  Fill(*native->add_segment(), "だい", {"代", "台"});
+  graph->Add({{key, "二重大"}});
+  graph->Add({{"にじゅう", "20"}, {"だい", "台"}});
+  graph->eager = true;
+  auto ranking = Prepare();
+  ASSERT_TRUE(ranking);
+  EXPECT_EQ(calls, 0);
+  EXPECT_EQ(ranking->surfaces(),
+            (std::vector<std::string>{"二十代", "二十台"}));
+  ASSERT_TRUE(Select(ranking, {-5.0, 0.0}));
+  EXPECT_EQ(current.conversion_segment(0).candidate(0).value, "二十");
+  EXPECT_EQ(current.conversion_segment(1).candidate(0).value, "台");
+}
+
 TEST_F(RankingTest, PunctuationWidthUsesRenderedNativeCandidate) {
   key = "しゃしんをとる!?";
   Fill(*native->add_segment(), key, {"写真を取る！？", "写真を撮る！？"});

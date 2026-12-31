@@ -73,6 +73,8 @@ class ConversionAlternatives {
  public:
   virtual ~ConversionAlternatives() = default;
   virtual bool MatchedLocalLexicon() const { return false; }
+  // Use the active dictionary's part-of-speech IDs, not the surface text.
+  virtual bool IsCounterSuffix(const Segment&) const { return false; }
   virtual void Enumerate(Segment& paths) const = 0;
   virtual bool MayResize(const ConversionRequest& request,
                          const Segments& preview) const = 0;

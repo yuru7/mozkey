@@ -207,7 +207,8 @@ bool ProtectedRange(const Segment& seg, bool original = true) {
   for (const auto* c : seg.candidates()) {
     if (Exclusive(*c)) return true;
   }
-  // Keep existing numerals fixed, but allow a new split to expose a numeral.
+  // Preserve numeric boundaries even for kana readings. Resolve can still
+  // accept a lexical alternative over exactly the same span.
   // Dictionary and contextual history constraints apply in both directions.
   if (!Number(seg.candidate(0).value).empty()) return original;
   return !FreeAt(seg, 0);
@@ -232,7 +233,10 @@ bool Anchored(const Segments& source, const Segments& other,
 // Map one proposal onto real candidates at precisely the same reading span.
 // Keep the rendered numeral when it encodes the same value. If the top is
 // nonnumeric, an alternate numeral has to be an eligible native candidate.
-std::optional<size_t> Resolve(const Segment& seg, const std::string& text) {
+std::optional<size_t> Resolve(const Segments& current, size_t index,
+                              const std::string& text,
+                              const ConversionAlternatives* graph) {
+  const auto& seg = current.conversion_segment(index);
   const auto& head = seg.candidate(0);
   if (SamePunctuationWidth(text, head.value)) return 0;
   if (seg.segment_type() != Segment::FREE) return std::nullopt;
@@ -240,7 +244,15 @@ std::optional<size_t> Resolve(const Segment& seg, const std::string& text) {
   const auto proposed = Number(text);
   if (!native.empty()) {
     if (native == proposed) return 0;
-    return std::nullopt;
+    // A number inferred from kana may be a homophone (一 vs 位置).
+    // Never substitute a different number or reinterpret typed digits.
+    // Limit this to the original layout. A new split can expose a numeral
+    // inside a quantity. Keep quantities before counters (e.g. 二十円) fixed.
+    if (!graph || !proposed.empty() || seg.key().empty() ||
+        (index + 1 < current.conversion_segments_size() &&
+         graph->IsCounterSuffix(current.conversion_segment(index + 1))) ||
+        !Util::IsScriptType(seg.key(), Util::HIRAGANA))
+      return std::nullopt;
   }
   if (Util::ContainsScriptType(head.value, Util::NUMBER) &&
       japanese_util::FullWidthAsciiToHalfWidthAscii(head.value) ==
@@ -263,14 +275,15 @@ struct Offer {
   std::shared_ptr<Segments> rebuilt;
 };
 using Offers = std::vector<Offer>;
-std::optional<Offer> Project(const Segments& current, const Shape& path) {
+std::optional<Offer> Project(const Segments& current, const Shape& path,
+                             const ConversionAlternatives* graph = nullptr) {
   if (path.size() != current.conversion_segments_size()) return std::nullopt;
   Offer out;
   for (size_t i = 0; i < path.size(); ++i) {
     const auto& seg = current.conversion_segment(i);
     if (path[i].key != seg.key() || seg.candidates_size() == 0)
       return std::nullopt;
-    auto index = Resolve(seg, path[i].text);
+    auto index = Resolve(current, i, path[i].text, graph);
     if (!index) return std::nullopt;
     if (!CanScore(seg.candidate(*index))) return std::nullopt;
     const auto& value = seg.candidate(*index).value;
@@ -480,12 +493,13 @@ Offers BuildMenu(const ConversionRequest& request,
         if (!restored) continue;
       }
     }
-    auto offer = Project(restored ? *restored : native, shape);
+    auto offer = restored ? Project(*restored, shape)
+                          : Project(native, shape, &graph);
     if (!offer) continue;
     // Numeric projection may turn a new surface into an existing one.
     if (restored && offer->text != p.text) {
       if (auto same = Existing(native, offer->text)) {
-        offer = Project(native, *same);
+        offer = Project(native, *same, &graph);
         if (!offer) continue;
         restored.reset();
       }

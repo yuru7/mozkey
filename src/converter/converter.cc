@@ -306,6 +306,10 @@ class Converter::Alternatives final : public ConversionAlternatives {
 
   bool MatchedLocalLexicon() const override { return view_ && view_->matched; }
 
+  bool IsCounterSuffix(const Segment& segment) const override {
+    return converter_.pos_matcher_.IsCounterSuffixWord(segment.candidate(0).lid);
+  }
+
   void Enumerate(Segment& paths) const override {
     const Node* start = lattice_.bos_node();
     while (start->next && start->next->node_type == Node::HIS_NODE) {

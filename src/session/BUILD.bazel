@@ -1248,3 +1248,28 @@ mozc_cc_test(
         "//testing:mozctest",
     ],
 )
+
+mozc_cc_test(
+    name = "mitsume_caret_replay_test",
+    size = "large",
+    srcs = ["mitsume_caret_replay_test.cc"],
+    data = ["//data_manager/oss:mozc.data"],
+    deps = [
+        ":ime_context",
+        ":keymap",
+        ":session",
+        "//base:util",
+        "//composer",
+        "//composer:table",
+        "//config:character_form_manager",
+        "//config:config_handler",
+        "//data_manager",
+        "//engine",
+        "//mitsume:evidence",
+        "//mitsume:worker",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+    ],
+)

@@ -66,6 +66,78 @@ class MitsumeConversionTest : public testing::TestWithTempUserProfile {
   }
 };
 
+TEST_F(MitsumeConversionTest, KanaQuantitiesKeepNumeralsBeforeCounters) {
+  struct Example {
+    const char* reading;
+    const char* number;
+  };
+  for (const Example example : {Example{"にじゅうえん", "二十"},
+                                Example{"にだい", "二"},
+                                Example{"ごにん", "五"},
+                                Example{"にまい", "二"},
+                                Example{"にひき", "二"}}) {
+    SCOPED_TRACE(example.reading);
+    const auto request = ConversionRequestBuilder()
+                             .SetRequestType(ConversionRequest::CONVERSION)
+                             .SetKey(example.reading)
+                             .Build();
+    auto native = std::make_unique<Segments>();
+    auto graph =
+        converter_->StartConversionWithAlternatives(request, native.get());
+    ASSERT_TRUE(graph);
+    Segments current;
+    auto menu = MitsumeRanking::Prepare(converter_, request, current,
+                                        std::move(native), std::move(graph));
+    ASSERT_TRUE(menu);
+    for (const auto& text : menu->surfaces()) {
+      EXPECT_TRUE(text.starts_with(example.number)) << text;
+    }
+  }
+}
+
+TEST_F(MitsumeConversionTest, KanaQuantityCandidatesCanStillWin) {
+  struct Example {
+    const char* reading;
+    const char* expected;
+  };
+  for (const Example example : {Example{"にじゅうだい", "二十台"},
+                                Example{"せんにん", "千人"},
+                                Example{"にじゅうにん", "二十人"},
+                                Example{"くるまにだい", "車二台"}}) {
+    SCOPED_TRACE(example.reading);
+    const auto request = ConversionRequestBuilder()
+                             .SetRequestType(ConversionRequest::CONVERSION)
+                             .SetKey(example.reading)
+                             .Build();
+    Segments result;
+    ASSERT_NO_FATAL_FAILURE(Prefer(request, example.expected, result));
+    std::string text;
+    for (const auto& seg : result.conversion_segments())
+      text += seg.candidate(0).value;
+    EXPECT_EQ(text, example.expected);
+  }
+}
+
+TEST_F(MitsumeConversionTest, SplitAmountDoesNotIntroduceLexicalReplacements) {
+  // The OSS dictionary need not offer 一万円. A new split exposing 一
+  // must not enable nonnumeric substitutions such as 位置まんえん.
+  const auto request = ConversionRequestBuilder()
+                           .SetRequestType(ConversionRequest::CONVERSION)
+                           .SetKey("いちまんえん")
+                           .Build();
+  auto native = std::make_unique<Segments>();
+  auto graph =
+      converter_->StartConversionWithAlternatives(request, native.get());
+  ASSERT_TRUE(graph);
+  Segments current;
+  auto menu = MitsumeRanking::Prepare(converter_, request, current,
+                                      std::move(native), std::move(graph));
+  ASSERT_TRUE(menu);
+  for (const auto& text : menu->surfaces()) {
+    EXPECT_FALSE(text.starts_with("位置")) << text;
+  }
+}
+
 TEST_F(MitsumeConversionTest, ReusesNativeLatticeToChangeBoundaries) {
   const auto request = ConversionRequestBuilder()
                            .SetRequestType(ConversionRequest::CONVERSION)
